@@ -1,0 +1,85 @@
+#!/bin/bash
+# =====================================================================
+# SAIGE Step 2: Per-chromosome association testing
+# Usage: qsub -v CONFIG=pipeline/config.sh pipeline/02_saige_step2.pbs
+# =====================================================================
+
+# Load config
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONFIG="${CONFIG:-${SCRIPT_DIR}/config.sh}"
+source "${CONFIG}"
+
+#PBS -l walltime=${PBS_WALLTIME_STEP2}
+#PBS -l select=1:ncpus=${PBS_NCPUS}:mem=${PBS_MEM}
+#PBS -N step2_${RUN_NAME}
+#PBS -o ${OUTDIR}/logs/step2_${RUN_NAME}.out
+#PBS -e ${OUTDIR}/logs/step2_${RUN_NAME}.err
+
+set -euo pipefail
+
+echo "=== SAIGE Step 2: ${RUN_NAME}, chr1-22 ==="
+echo "Config: ${CONFIG}"
+date; hostname
+
+mkdir -p "${OUTDIR}/step2"
+
+BIND_MCS="-B ${MCSROOT}:/data"
+BIND_WORK="-B $(dirname ${OUTDIR}):/mnt"
+
+# Step 1 outputs (container paths)
+MODEL_RDA="/mnt/$(basename $(dirname ${OUTDIR}))/output/step1/${RUN_NAME}_step1.rda"
+VR_FILE="/mnt/$(basename $(dirname ${OUTDIR}))/output/step1/${RUN_NAME}_step1.varianceRatio.txt"
+
+# BGEN directory (container path)
+CONTAINER_BGEN="/data/$(realpath --relative-to="${MCSROOT}" "${BGEN_DIR}")"
+
+echo "Model: ${MODEL_RDA}"
+echo "VR: ${VR_FILE}"
+echo "BGEN dir: ${CONTAINER_BGEN}"
+echo
+
+# Preflight
+echo "=== Preflight ==="
+singularity exec --cleanenv ${BIND_MCS} ${BIND_WORK} "${SIF}" bash -c "
+  ls -lh ${MODEL_RDA} ${VR_FILE}
+  echo
+  ls -lh ${CONTAINER_BGEN}/${BGEN_PREFIX}.chr1.bgen
+"
+echo
+
+# Loop over chromosomes
+for CHR in {1..22}; do
+  echo ">>> chr${CHR}"
+  date
+
+  BGEN_FILE="${CONTAINER_BGEN}/${BGEN_PREFIX}.chr${CHR}.bgen"
+  SAMPLE_FILE="${CONTAINER_BGEN}/${BGEN_PREFIX}.chr${CHR}.saige.sample"
+  OUT_PREFIX="/mnt/$(basename $(dirname ${OUTDIR}))/output/step2/${RUN_NAME}_step2_chr${CHR}"
+
+  singularity exec --cleanenv ${BIND_MCS} ${BIND_WORK} "${SIF}" \
+    Rscript --vanilla /usr/local/bin/step2_SPAtests.R \
+      --bgenFile="${BGEN_FILE}" \
+      --sampleFile="${SAMPLE_FILE}" \
+      --chrom="${CHR}" \
+      --GMMATmodelFile="${MODEL_RDA}" \
+      --varianceRatioFile="${VR_FILE}" \
+      --SAIGEOutputFile="${OUT_PREFIX}.SAIGE.txt" \
+      --minMAF=0.0001 \
+      --minMAC=1 \
+      --LOCO=TRUE
+
+  # Compress output
+  HOST_OUT="${OUTDIR}/step2/${RUN_NAME}_step2_chr${CHR}.SAIGE.txt"
+  if [ -s "${HOST_OUT}" ]; then
+    gzip -f "${HOST_OUT}"
+    echo "  Compressed chr${CHR}"
+  else
+    echo "  WARNING: chr${CHR} output missing or empty"
+  fi
+
+  echo "<<< chr${CHR} done"
+  echo
+done
+
+echo "=== Step 2 completed for chr1-22 ==="
+date

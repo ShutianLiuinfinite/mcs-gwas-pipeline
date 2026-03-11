@@ -1,0 +1,73 @@
+#!/bin/bash
+# =====================================================================
+# SAIGE Step 1: Fit null model
+# Usage: qsub -v CONFIG=pipeline/config.sh pipeline/01_saige_step1.pbs
+# =====================================================================
+
+# Load config
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+CONFIG="${CONFIG:-${SCRIPT_DIR}/config.sh}"
+source "${CONFIG}"
+
+#PBS -l walltime=${PBS_WALLTIME_STEP1}
+#PBS -l select=1:ncpus=${PBS_NCPUS}:mem=${PBS_MEM}
+#PBS -N step1_${RUN_NAME}
+#PBS -o ${OUTDIR}/logs/step1_${RUN_NAME}.out
+#PBS -e ${OUTDIR}/logs/step1_${RUN_NAME}.err
+
+set -euo pipefail
+
+echo "=== SAIGE Step 1: ${RUN_NAME} ==="
+echo "Config: ${CONFIG}"
+echo "Trait type: ${TRAIT_TYPE}"
+echo "Phenotype: ${PHENO_FILE}"
+date; hostname
+
+# Create output directories
+mkdir -p "${OUTDIR}"/{logs,step1,step2,qc,ldsc}
+
+# Container bind paths
+BIND_MCS="-B ${MCSROOT}:/data"
+BIND_WORK="-B $(dirname ${OUTDIR}):/mnt"
+
+# Map paths to container
+CONTAINER_PLINK="/data/$(realpath --relative-to="${MCSROOT}" "${MODEL_SNPS}")"
+CONTAINER_PHENO="/data/$(realpath --relative-to="${MCSROOT}" "${PHENO_FILE}")"
+CONTAINER_OUT="/mnt/$(basename $(dirname ${OUTDIR}))/output/step1/${RUN_NAME}_step1"
+
+echo "PLINK: ${CONTAINER_PLINK}"
+echo "Pheno: ${CONTAINER_PHENO}"
+echo "Output: ${CONTAINER_OUT}"
+echo
+
+# Preflight
+echo "=== Preflight ==="
+singularity exec --cleanenv ${BIND_MCS} ${BIND_WORK} "${SIF}" bash -c "
+  ls -lh ${CONTAINER_PLINK}.bed ${CONTAINER_PLINK}.bim ${CONTAINER_PLINK}.fam
+  echo
+  head -1 ${CONTAINER_PHENO}
+  wc -l ${CONTAINER_PHENO}
+"
+echo
+
+# Run Step 1
+echo "=== Running SAIGE Step 1 ==="
+
+singularity exec --cleanenv ${BIND_MCS} ${BIND_WORK} "${SIF}" \
+  Rscript --vanilla /usr/local/bin/step1_fitNULLGLMM.R \
+    --plinkFile="${CONTAINER_PLINK}" \
+    --phenoFile="${CONTAINER_PHENO}" \
+    --phenoCol="${PHENO_COL}" \
+    --covarColList="${COVARS}" \
+    --sampleIDColinphenoFile="${ID_COL}" \
+    --traitType="${TRAIT_TYPE}" \
+    --nThreads="${PBS_NCPUS}" \
+    --IsOverwriteVarianceRatioFile=TRUE \
+    --LOCO=TRUE \
+    --outputPrefix="${CONTAINER_OUT}"
+
+echo
+echo "=== Step 1 completed ==="
+echo "Outputs:"
+ls -lh "${OUTDIR}/step1/${RUN_NAME}_step1"* 2>/dev/null || echo "  (check container output path)"
+date
